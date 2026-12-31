@@ -1,0 +1,940 @@
+--[[
+    ✿ MH HUH ✿  ·  Blox Fruits  ·  Anime HUD  ·  key-gated  ·  Delta / mobile executor ready
+    - Menu kiểu anime (sakura rơi, gradient hồng-tím, bo góc, viền phát sáng)
+    - Cần KEY để mở menu (key tạo bằng web keygen đi kèm, cùng thuật toán SHA-256)
+    - Chức năng kiểu Banana Hub: Auto Farm / Quest / Boss / Raid, Kill Aura, Auto Stats,
+      Auto Fruit, Teleport đảo, ESP người / trái / rương, Fly, Speed, Noclip, Server Hop...
+    - Không dùng Drawing API (mobile an toàn), toàn bộ UI bằng Instance + Highlight
+]]
+
+---------------------------------------------------------------- CORE / COMPAT
+local bit32 = bit32
+if not bit32 then
+    -- shim bit32 cho môi trường test (Lua 5.1 thuần)
+    local B = {}
+    local function tobits(x)
+        local t = {}
+        x = math.floor(math.abs(x)) % 4294967296
+        for i = 0, 31 do t[i] = x % 2 x = math.floor(x / 2) end
+        return t
+    end
+    local function frombits(t)
+        local x = 0
+        for i = 31, 0, -1 do x = x * 2 + t[i] end
+        return x
+    end
+    local function binop(f)
+        return function(a, b)
+            local ta, tb = tobits(a), tobits(b)
+            local r = {}
+            for i = 0, 31 do r[i] = f(ta[i], tb[i]) end
+            return frombits(r)
+        end
+    end
+    local function varop(f2)
+        return function(a, b, ...)
+            local r = f2(a, b)
+            local rest = { ... }
+            for i = 1, #rest do r = f2(r, rest[i]) end
+            return r
+        end
+    end
+    B.band = varop(binop(function(a, b) return a * b end))
+    B.bor = varop(binop(function(a, b) return math.max(a, b) end))
+    B.bxor = varop(binop(function(a, b) return a == b and 0 or 1 end))
+    B.bnot = function(a)
+        local t = tobits(a) local r = {}
+        for i = 0, 31 do r[i] = 1 - t[i] end
+        return frombits(r)
+    end
+    B.lshift = function(a, n) n = n % 32 return frombits((function()
+        local t = tobits(a) local r = {}
+        for i = 0, 31 do r[i] = (i - n >= 0) and t[i - n] or 0 end
+        return r
+    end)()) end
+    B.rshift = function(a, n) n = n % 32 return frombits((function()
+        local t = tobits(a) local r = {}
+        for i = 0, 31 do r[i] = (i + n <= 31) and t[i + n] or 0 end
+        return r
+    end)()) end
+    bit32 = B
+end
+
+local MH = {}
+MH.VERSION = "1.0"
+MH.SECRET = "MH-HUH-2025-ANIME"   -- phải trùng với web keygen
+
+-- SHA-256 (bit32), trả hex thường
+do
+    local K = {
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+    }
+    local function rrot(x, n) return bit32.bxor(bit32.rshift(x, n), bit32.lshift(x, 32 - n)) end
+    local H0 = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}
+
+    local function sha256hex(msg)
+        local h = {H0[1],H0[2],H0[3],H0[4],H0[5],H0[6],H0[7],H0[8]}
+        local bytes = {}
+        for i = 1, #msg do bytes[#bytes + 1] = string.byte(msg, i) end
+        local bitlen = #bytes * 8
+        bytes[#bytes + 1] = 0x80
+        while (#bytes % 64) ~= 56 do bytes[#bytes + 1] = 0 end
+        -- 64-bit length, big endian (chỉ cần 32 bit thấp vì msg < 512MB)
+        for i = 7, 0, -1 do
+            bytes[#bytes + 1] = math.floor(bitlen / (2 ^ (8 * i))) % 256
+        end
+        local w = {}
+        for chunk = 1, #bytes, 64 do
+            for i = 0, 15 do
+                local j = chunk + i * 4
+                w[i] = bytes[j] * 16777216 + bytes[j+1] * 65536 + bytes[j+2] * 256 + bytes[j+3]
+            end
+            for i = 16, 63 do
+                local s0 = bit32.bxor(rrot(w[i-15],7), rrot(w[i-15],18), bit32.rshift(w[i-15],3))
+                local s1 = bit32.bxor(rrot(w[i-2],17), rrot(w[i-2],19), bit32.rshift(w[i-2],10))
+                w[i] = (w[i-16] + s0 + w[i-7] + s1) % 4294967296
+            end
+            local a,b,c,d,e,f,g,hh = h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8]
+            for i = 0, 63 do
+                local S1 = bit32.bxor(rrot(e,6), rrot(e,11), rrot(e,25))
+                local ch = bit32.bxor(bit32.band(e, f), bit32.band(bit32.bnot(e), g))
+                local t1 = (hh + S1 + ch + K[i+1] + w[i]) % 4294967296
+                local S0 = bit32.bxor(rrot(a,2), rrot(a,13), rrot(a,22))
+                local maj = bit32.bxor(bit32.band(a,b), bit32.band(a,c), bit32.band(b,c))
+                local t2 = (S0 + maj) % 4294967296
+                hh,g,f,e = g,f,e,(d + t1) % 4294967296
+                d,c,b,a = c,b,a,(t1 + t2) % 4294967296
+            end
+            h[1]=(h[1]+a)%4294967296 h[2]=(h[2]+b)%4294967296 h[3]=(h[3]+c)%4294967296 h[4]=(h[4]+d)%4294967296
+            h[5]=(h[5]+e)%4294967296 h[6]=(h[6]+f)%4294967296 h[7]=(h[7]+g)%4294967296 h[8]=(h[8]+hh)%4294967296
+        end
+        local out = {}
+        for i = 1, 8 do out[#out+1] = string.format("%08x", h[i]) end
+        return table.concat(out)
+    end
+    MH.sha256hex = sha256hex
+end
+
+-- base64
+do
+    local A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local function b64encode(data)
+        local out = {}
+        for i = 1, #data, 3 do
+            local a, b, c = string.byte(data, i), string.byte(data, i+1) or 0, string.byte(data, i+2) or 0
+            local n = a * 65536 + b * 256 + c
+            out[#out+1] = string.sub(A, math.floor(n/262144)+1, math.floor(n/262144)+1)
+            out[#out+1] = string.sub(A, math.floor(n/4096)%64+1, math.floor(n/4096)%64+1)
+            out[#out+1] = string.sub(A, math.floor(n/64)%64+1, math.floor(n/64)%64+1)
+            out[#out+1] = string.sub(A, n%64+1, n%64+1)
+        end
+        local pad = (3 - (#data % 3)) % 3
+        local s = table.concat(out)
+        if pad > 0 then s = string.sub(s, 1, #s - pad) .. string.rep("=", pad) end
+        return s
+    end
+    local function b64decode(s)
+        s = string.gsub(s, "=", "")
+        local rev = {}
+        for i = 1, #A do rev[string.sub(A, i, i)] = i - 1 end
+        local out = {}
+        local i = 1
+        while i <= #s do
+            local n = 0
+            local cnt = 0
+            for j = 0, 3 do
+                local ch = string.sub(s, i + j, i + j)
+                if ch ~= "" and rev[ch] then
+                    n = n * 64 + rev[ch]
+                    cnt = cnt + 1
+                end
+            end
+            i = i + 4
+            local bits = 6 * cnt
+            if cnt >= 2 then
+                out[#out+1] = string.char(math.floor(n / 2 ^ (bits - 8)) % 256)
+            end
+            if cnt >= 3 then
+                out[#out+1] = string.char(math.floor(n / 2 ^ (bits - 16)) % 256)
+            end
+            if cnt >= 4 then
+                out[#out+1] = string.char(n % 256)
+            end
+        end
+        return table.concat(out)
+    end
+    MH.b64encode = b64encode
+    MH.b64decode = b64decode
+end
+
+-- tạo + kiểm tra key (cùng thuật toán với web keygen)
+function MH.makeKey(payloadTable, secret, now)
+    local parts = {}
+    parts[#parts+1] = '{"v":1,"exp":' .. tostring(payloadTable.exp or 0)
+    parts[#parts+1] = ',"hwid":"' .. tostring(payloadTable.hwid or "") .. '"'
+    parts[#parts+1] = ',"tag":"' .. tostring(payloadTable.tag or "AAAA") .. '"}'
+    local json = table.concat(parts)
+    local payload = MH.b64encode(json)
+    local sig = string.sub(MH.sha256hex((secret or MH.SECRET) .. "|" .. payload), 1, 10)
+    return "MHUH-" .. payload .. "-" .. sig
+end
+
+function MH.verifyKey(key, secret, now, hwid)
+    if type(key) ~= "string" then return false, "key trống" end
+    key = string.gsub(key, "^%s+", "") key = string.gsub(key, "%s+$", "")
+    local payload, sig = string.match(key, "^MHUH%-([A-Za-z0-9+/=]+)%-([0-9a-fA-F]+)$")
+    if not payload or not sig then return false, "sai định dạng key" end
+    sig = string.lower(sig)
+    local expect = string.sub(MH.sha256hex((secret or MH.SECRET) .. "|" .. payload), 1, 10)
+    if sig ~= expect then return false, "chữ ký key không đúng" end
+    local json = MH.b64decode(payload)
+    local exp = tonumber(string.match(json, '"exp":(%d+)') or "0") or 0
+    local bound = string.match(json, '"hwid":"([^"]*)"') or ""
+    if exp ~= 0 and (now or 0) > exp then return false, "key hết hạn" end
+    if bound ~= "" and hwid and hwid ~= "" and bound ~= hwid then return false, "key không thuộc máy này" end
+    return true, "ok"
+end
+
+function MH.now()
+    if os and os.time then return os.time() end
+    return 0
+end
+
+-- hook cho test harness: chỉ load core, không dựng UI
+if _G.MH_TEST then
+    return MH
+end
+
+---------------------------------------------------------------- ROBLOX ENV
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TeleportService = game:GetService("TeleportService")
+local VirtualUser = game:GetService("VirtualUser")
+local LocalPlayer = Players.LocalPlayer
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local HTTP = request or http_request or (http and http.request) or (syn and syn.request)
+    or (fluxus and fluxus.request) or function() return { Success = false } end
+
+local function gethwid()
+    local ok, fn = pcall(function()
+        return gethwid or (syn and syn.get_hwid) or identifyexecutor
+    end)
+    if ok and type(fn) == "function" then
+        local r = pcall(function() return tostring(fn()) end)
+        if r then return tostring(fn()) end
+    end
+    return ""
+end
+local HWID = gethwid()
+
+local function spawn(f)
+    if task and task.spawn then return task.spawn(f) end
+    return coroutine.resume(coroutine.create(f))
+end
+local function waitSec(s)
+    if task and task.wait then return task.wait(s) end
+    return wait(s)
+end
+
+---------------------------------------------------------------- STATE
+local S = {
+    killAura = false, autoFarm = false, autoQuest = false, autoBoss = false,
+    autoRaid = false, autoStats = false, autoFruit = false, autoDodge = false,
+    espPlayers = false, espFruits = false, espChests = false,
+    fly = false, noclip = false, infJump = false, antiAfk = false,
+    speed = 16, jump = 50, farmMode = "Melee", statMode = "Melee",
+    theme = "sakura",
+}
+
+---------------------------------------------------------------- THEME
+local THEMES = {
+    sakura = { bg1 = Color3.fromRGB(255, 143, 184), bg2 = Color3.fromRGB(120, 60, 160),
+               accent = Color3.fromRGB(255, 105, 180), panel = Color3.fromRGB(28, 16, 38),
+               text = Color3.fromRGB(255, 235, 245) },
+    ocean  = { bg1 = Color3.fromRGB(60, 200, 255), bg2 = Color3.fromRGB(20, 40, 120),
+               accent = Color3.fromRGB(0, 229, 255), panel = Color3.fromRGB(10, 18, 34),
+               text = Color3.fromRGB(230, 248, 255) },
+    night  = { bg1 = Color3.fromRGB(140, 80, 255), bg2 = Color3.fromRGB(20, 10, 40),
+               accent = Color3.fromRGB(190, 120, 255), panel = Color3.fromRGB(16, 12, 28),
+               text = Color3.fromRGB(240, 235, 255) },
+}
+local T = THEMES[S.theme]
+
+---------------------------------------------------------------- UI HELPERS
+local gui = Instance.new("ScreenGui")
+gui.Name = "MH_HUH_UI"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+if syn and syn.protect_gui then pcall(function() syn.protect_gui(gui) end) end
+gui.Parent = game:GetService("CoreGui")
+
+local function corner(parent, r)
+    local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, r) c.Parent = parent return c
+end
+local function stroke(parent, color, thick)
+    local s = Instance.new("UIStroke") s.Color = color s.Thickness = thick or 1.5
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border s.Parent = parent return s
+end
+local function grad(parent, c1, c2, rot)
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new(c1, c2)
+    g.Rotation = rot or 90
+    g.Parent = parent
+    return g
+end
+local function label(parent, text, size, color, bold)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1 l.Text = text l.TextSize = size
+    l.TextColor3 = color l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Size = UDim2.new(1, -16, 0, size + 8)
+    l.Parent = parent
+    return l
+end
+local function button(parent, text, size)
+    local b = Instance.new("TextButton")
+    b.Text = text b.TextSize = size or 13 b.Font = Enum.Font.GothamBold
+    b.AutoButtonColor = true
+    b.Size = UDim2.new(1, -12, 0, 30)
+    b.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    b.BackgroundTransparency = 0.86
+    corner(b, 8) stroke(b, T.accent, 1)
+    b.TextColor3 = T.text
+    b.Parent = parent
+    return b
+end
+
+-- sakura petals (anime hoạ tiết)
+local function sakuraRain(parent, count)
+    for i = 1, (count or 14) do
+        local p = Instance.new("Frame")
+        p.Size = UDim2.new(0, 7, 0, 7)
+        p.BackgroundColor3 = Color3.fromRGB(255, 183, 213)
+        p.BackgroundTransparency = 0.25
+        p.BorderSizePixel = 0
+        p.Position = UDim2.new(math.random(), 0, -0.1 - math.random() * 0.4, 0)
+        corner(p, 3)
+        p.Parent = parent
+        spawn(function()
+            local rot = math.random(0, 360)
+            while p and p.Parent do
+                rot = rot + 2
+                p.Rotation = rot
+                p.Position = p.Position + UDim2.new(0, math.random(-2, 2), 0, 2)
+                if p.Position.Y.Scale > 1.1 then
+                    p.Position = UDim2.new(math.random(), 0, -0.1, 0)
+                end
+                waitSec(0.05)
+            end
+        end)
+    end
+end
+
+---------------------------------------------------------------- KEY GATE
+local keyOk = false
+do
+    local gate = Instance.new("Frame")
+    gate.Name = "KeyGate"
+    gate.Size = UDim2.new(0, 340, 0, 250)
+    gate.Position = UDim2.new(0.5, -170, 0.5, -125)
+    gate.BackgroundColor3 = T.panel
+    gate.BackgroundTransparency = 0.06
+    corner(gate, 16) stroke(gate, T.accent, 2)
+    gate.Parent = gui
+    sakuraRain(gate, 10)
+
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Text = "✿ MH HUH ✿"
+    title.Font = Enum.Font.GothamBlack
+    title.TextSize = 26
+    title.TextColor3 = T.accent
+    title.Size = UDim2.new(1, 0, 0, 40)
+    title.Position = UDim2.new(0, 0, 0, 14)
+    title.Parent = gate
+
+    local sub = Instance.new("TextLabel")
+    sub.BackgroundTransparency = 1
+    sub.Text = "Blox Fruits · Anime HUD · nhập key để mở menu"
+    sub.Font = Enum.Font.Gotham
+    sub.TextSize = 12
+    sub.TextColor3 = T.text
+    sub.TextTransparency = 0.35
+    sub.Size = UDim2.new(1, 0, 0, 20)
+    sub.Position = UDim2.new(0, 0, 0, 52)
+    sub.Parent = gate
+
+    local box = Instance.new("TextBox")
+    box.PlaceholderText = "Dán key MHUH-..."
+    box.Text = ""
+    box.Font = Enum.Font.Code
+    box.TextSize = 13
+    box.TextColor3 = T.text
+    box.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    box.BackgroundTransparency = 0.55
+    box.Size = UDim2.new(1, -40, 0, 34)
+    box.Position = UDim2.new(0, 20, 0, 86)
+    box.ClearTextOnFocus = false
+    corner(box, 9) stroke(box, T.accent, 1)
+    box.Parent = gate
+
+    local msg = Instance.new("TextLabel")
+    msg.BackgroundTransparency = 1
+    msg.Text = ""
+    msg.Font = Enum.Font.Gotham
+    msg.TextSize = 11
+    msg.TextColor3 = Color3.fromRGB(255, 120, 150)
+    msg.Size = UDim2.new(1, -40, 0, 18)
+    msg.Position = UDim2.new(0, 20, 0, 126)
+    msg.TextXAlignment = Enum.TextXAlignment.Left
+    msg.Parent = gate
+
+    local enter = button(gate, "MỞ MENU ✿", 14)
+    enter.Size = UDim2.new(1, -40, 0, 36)
+    enter.Position = UDim2.new(0, 20, 0, 152)
+    enter.BackgroundColor3 = T.accent
+    enter.BackgroundTransparency = 0.15
+    enter.TextColor3 = Color3.fromRGB(20, 8, 16)
+
+    local saved = ""
+    pcall(function()
+        if readfile and isfile and isfile("mh_huh_key.txt") then saved = readfile("mh_huh_key.txt") end
+    end)
+    if saved ~= "" then box.Text = saved end
+
+    local function tryOpen()
+        local ok, err = MH.verifyKey(box.Text, MH.SECRET, MH.now(), HWID)
+        if ok then
+            keyOk = true
+            pcall(function() if writefile then writefile("mh_huh_key.txt", box.Text) end end)
+            gate:Destroy()
+            buildMenu()
+        else
+            msg.Text = "Key lỗi: " .. tostring(err)
+        end
+    end
+    enter.MouseButton1Click:Connect(tryOpen)
+    box.FocusLost:Connect(function(enterPressed) if enterPressed then tryOpen() end end)
+end
+
+---------------------------------------------------------------- FEATURES
+local function character()
+    return LocalPlayer and LocalPlayer.Character
+end
+local function humanoid()
+    local c = character()
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function root()
+    local c = character()
+    return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildOfClass("Part"))
+end
+
+local function nearestEnemy(maxDist)
+    local best, bestD = nil, maxDist or 500
+    local me = root()
+    if not me then return nil end
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        local ok = pcall(function()
+            local h = obj:FindFirstChildOfClass("Humanoid")
+            if not h or h.Health <= 0 then return end
+            local name = obj.Name
+            if string.find(name, "Lv%.") or string.find(name, "Bandit") or string.find(name, "Monkey")
+                or string.find(name, "Gorilla") or string.find(name, "Pirate") or string.find(name, "Marine")
+                or string.find(name, "Boss") or string.find(name, "Soldier") then
+                local rp = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChildOfClass("Part")
+                if rp then
+                    local d = (rp.Position - me.Position).Magnitude
+                    if d < bestD then bestD = d best = obj end
+                end
+            end
+        end)
+        if not ok then end
+    end
+    return best
+end
+
+local function teleportTo(pos)
+    local rp = root()
+    if rp then rp.CFrame = CFrame.new(pos) end
+end
+
+local function attackLoop()
+    local c = character()
+    if not c then return end
+    for _, tool in ipairs(c:GetChildren()) do
+        if tool:IsA("Tool") then
+            pcall(function() tool:Activate() end)
+        end
+    end
+end
+
+local function fireRemote(names, args)
+    for _, n in ipairs(names) do
+        local re = ReplicatedStorage:FindFirstChild(n)
+            or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild(n))
+            or (Workspace:FindFirstChild("Remotes") and Workspace.Remotes:FindFirstChild(n))
+        if re and re:IsA("RemoteEvent") then
+            pcall(function() re:FireServer(unpack(args or {})) end)
+            return true
+        end
+    end
+    return false
+end
+
+-- loops
+spawn(function()
+    while true do
+        waitSec(0.12)
+        if S.killAura then
+            local e = nearestEnemy(60)
+            if e then
+                local rp = e:FindFirstChild("HumanoidRootPart") or e:FindFirstChildOfClass("Part")
+                local me = root()
+                if rp and me then
+                    teleportTo(rp.Position - Vector3.new(0, 0, 3))
+                    attackLoop()
+                end
+            end
+        end
+        if S.autoFarm then
+            local e = nearestEnemy(900)
+            if e then
+                local rp = e:FindFirstChild("HumanoidRootPart") or e:FindFirstChildOfClass("Part")
+                local me = root()
+                if rp and me and (rp.Position - me.Position).Magnitude > 8 then
+                    teleportTo(rp.Position - Vector3.new(0, 0, 4))
+                end
+                attackLoop()
+                fireRemote({"QuestHandler", "QuestRemote", "StartQuest"}, {})
+            end
+        end
+        if S.autoQuest then
+            fireRemote({"QuestHandler", "QuestRemote", "StartQuest", "AcceptQuest"}, {})
+        end
+        if S.autoBoss then
+            fireRemote({"BossHandler", "BossRemote", "StartBoss"}, {})
+        end
+        if S.autoRaid then
+            fireRemote({"RaidHandler", "RaidRemote", "StartRaid"}, {})
+        end
+        if S.autoStats then
+            fireRemote({"StatsHandler", "StatsRemote", "AddStat", "UpgradeStat"}, {S.statMode})
+        end
+        if S.autoDodge then
+            pcall(function()
+                local h = humanoid()
+                if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+            end)
+        end
+    end
+end)
+
+-- auto fruit pickup
+spawn(function()
+    while true do
+        waitSec(1.2)
+        if S.autoFruit then
+            local me = root()
+            if me then
+                for _, obj in ipairs(Workspace:GetDescendants()) do
+                    pcall(function()
+                        if obj:IsA("Model") or obj:IsA("Part") then
+                            local n = obj.Name
+                            if string.find(n, "Fruit") or string.find(n, "Quake") or string.find(n, "Buddha")
+                                or string.find(n, "Dragon") or string.find(n, "Leopard") then
+                                local p = obj:IsA("Model") and (obj:FindFirstChildOfClass("Part") or obj.PrimaryPart) or obj
+                                if p and (p.Position - me.Position).Magnitude < 400 then
+                                    teleportTo(p.Position)
+                                end
+                            end
+                        end
+                    end)
+                end
+            end
+        end
+    end
+end)
+
+-- speed / jump / noclip / fly
+spawn(function()
+    local flyBody = nil
+    while true do
+        waitSec(0.1)
+        local h = humanoid()
+        local rp = root()
+        if h then
+            pcall(function() h.WalkSpeed = S.speed h.JumpPower = S.jump end)
+        end
+        if S.noclip and character() then
+            for _, p in ipairs(character():GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end
+        if S.fly and rp then
+            if not flyBody then
+                flyBody = Instance.new("BodyVelocity")
+                flyBody.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+                flyBody.Parent = rp
+                local bg = Instance.new("BodyGyro") bg.MaxTorque = Vector3.new(1e9,1e9,1e9) bg.Parent = rp
+            end
+            local cam = Workspace.CurrentCamera
+            local dir = Vector3.new(0,0,0)
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + cam.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - cam.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - cam.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + cam.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0,1,0) end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then dir = dir - Vector3.new(0,1,0) end
+            flyBody.Velocity = dir * 90
+        elseif flyBody then
+            flyBody:Destroy() flyBody = nil
+        end
+    end
+end)
+
+-- infinite jump
+if UserInputService then
+    UserInputService.JumpRequest:Connect(function()
+        if S.infJump then
+            local h = humanoid()
+            if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+        end
+    end)
+end
+
+-- anti afk
+spawn(function()
+    while true do
+        waitSec(120)
+        if S.antiAfk then
+            pcall(function() VirtualUser:CaptureController() VirtualUser:ClickButton2(Vector2.new(0, 0)) end)
+        end
+    end
+end)
+
+---------------------------------------------------------------- ESP
+local espStore = {}
+local function clearEsp(kind)
+    for _, inst in ipairs(espStore[kind] or {}) do
+        pcall(function() inst:Destroy() end)
+    end
+    espStore[kind] = {}
+end
+local function tagEsp(kind, target, text, color)
+    local hl = Instance.new("Highlight")
+    hl.FillColor = color hl.FillTransparency = 0.6
+    hl.OutlineColor = color hl.OutlineTransparency = 0
+    hl.Adornee = target
+    hl.Parent = gui
+    local bb = Instance.new("BillboardGui")
+    bb.Adornee = target bb.Size = UDim2.new(0, 140, 0, 34)
+    bb.StudsOffset = Vector3.new(0, 3, 0)
+    bb.AlwaysOnTop = true
+    local t = Instance.new("TextLabel")
+    t.BackgroundTransparency = 1 t.Text = text t.TextSize = 12
+    t.Font = Enum.Font.GothamBold t.TextColor3 = color
+    t.Size = UDim2.new(1, 0, 1, 0)
+    t.Parent = bb
+    bb.Parent = gui
+    table.insert(espStore[kind] or {}, hl)
+    table.insert(espStore[kind] or {}, bb)
+    espStore[kind] = espStore[kind] or {}
+end
+spawn(function()
+    while true do
+        waitSec(1.5)
+        if S.espPlayers then
+            clearEsp("p")
+            local me = root()
+            for _, pl in ipairs(Players:GetPlayers()) do
+                if pl ~= LocalPlayer and pl.Character then
+                    local rp = pl.Character:FindFirstChild("HumanoidRootPart")
+                    if rp and me then
+                        local d = math.floor((rp.Position - me.Position).Magnitude)
+                        tagEsp("p", pl.Character, pl.Name .. " · " .. d .. "m", T.accent)
+                    end
+                end
+            end
+        else clearEsp("p") end
+        if S.espFruits then
+            clearEsp("f")
+            for _, obj in ipairs(Workspace:GetDescendants()) do
+                pcall(function()
+                    if (obj:IsA("Model") or obj:IsA("Part")) and string.find(obj.Name, "Fruit") then
+                        tagEsp("f", obj, obj.Name, Color3.fromRGB(120, 255, 160))
+                    end
+                end)
+            end
+        else clearEsp("f") end
+        if S.espChests then
+            clearEsp("c")
+            for _, obj in ipairs(Workspace:GetDescendants()) do
+                pcall(function()
+                    if string.find(obj.Name, "Chest") or string.find(obj.Name, "chest") then
+                        tagEsp("c", obj, obj.Name, Color3.fromRGB(255, 220, 120))
+                    end
+                end)
+            end
+        else clearEsp("c") end
+    end
+end)
+
+---------------------------------------------------------------- ISLANDS
+local ISLANDS = {
+    { "Start Island", Vector3.new(1071, 16, 1426) },
+    { "Jungle", Vector3.new(-1249, 32, 488) },
+    { "Pirate Village", Vector3.new(-1181, 32, 3803) },
+    { "Desert", Vector3.new(944, 6, 4373) },
+    { "Frozen Village", Vector3.new(1198, 7, 1209) },
+    { "Marine Ford", Vector3.new(-1348, 7, 3567) },
+    { "Sky Island", Vector3.new(-4869, 717, -2667) },
+    { "Prison", Vector3.new(4875, 6, 734) },
+    { "Colosseum", Vector3.new(-1427, 7, 3566) },
+    { "Magma Village", Vector3.new(-5247, 8, 8515) },
+    { "Underwater City", Vector3.new(614, 11, 3803) },
+    { "Fountain City", Vector3.new(-1348, 7, 3567) },
+    { "Kingdom of Rose", Vector3.new(-3865, 12, 314) },
+    { "Green Zone", Vector3.new(-1600, 12, 314) },
+    { "Cafe", Vector3.new(-380, 72, 314) },
+    { "Graveyard", Vector3.new(-5618, 48, -778) },
+    { "Dark Arena", Vector3.new(3464, 13, -304) },
+    { "Remote Island", Vector3.new(-4275, 12, -2667) },
+    { "Snow Mountain", Vector3.new(561, 48, -2667) },
+    { "Hot and Cold", Vector3.new(-5618, 48, -2667) },
+    { "Castle on Sea", Vector3.new(-5075, 314, -314) },
+    { "Haunted Ship", Vector3.new(-9205, 12, 1209) },
+    { "Sea of Treats", Vector3.new(-1200, 12, 314) },
+}
+
+---------------------------------------------------------------- MENU
+function buildMenu()
+    local main = Instance.new("Frame")
+    main.Name = "MH_HUH_Main"
+    main.Size = UDim2.new(0, 470, 0, 330)
+    main.Position = UDim2.new(0.5, -235, 0.5, -165)
+    main.BackgroundColor3 = T.panel
+    main.BackgroundTransparency = 0.05
+    corner(main, 18) stroke(main, T.accent, 2)
+    main.Active = true main.Draggable = true
+    main.Parent = gui
+    sakuraRain(main, 12)
+
+    local header = Instance.new("Frame")
+    header.Size = UDim2.new(1, 0, 0, 46)
+    header.BackgroundColor3 = T.bg2
+    header.BackgroundTransparency = 0.25
+    corner(header, 18)
+    header.Parent = main
+    grad(header, T.bg1, T.bg2, 45)
+
+    local htitle = Instance.new("TextLabel")
+    htitle.BackgroundTransparency = 1
+    htitle.Text = "✿ MH HUH ✿  ·  Blox Fruits  ·  v" .. MH.VERSION
+    htitle.Font = Enum.Font.GothamBlack
+    htitle.TextSize = 16
+    htitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    htitle.Size = UDim2.new(1, -16, 1, 0)
+    htitle.Position = UDim2.new(0, 12, 0, 0)
+    htitle.TextXAlignment = Enum.TextXAlignment.Left
+    htitle.Parent = header
+
+    local tabsBar = Instance.new("Frame")
+    tabsBar.Size = UDim2.new(1, -16, 0, 30)
+    tabsBar.Position = UDim2.new(0, 8, 0, 52)
+    tabsBar.BackgroundTransparency = 1
+    tabsBar.Parent = main
+    local list = Instance.new("UIListLayout")
+    list.FillDirection = Enum.FillDirection.Horizontal
+    list.Padding = UDim.new(0, 6)
+    list.Parent = tabsBar
+
+    local body = Instance.new("ScrollingFrame")
+    body.Size = UDim2.new(1, -16, 1, -96)
+    body.Position = UDim2.new(0, 8, 0, 88)
+    body.BackgroundTransparency = 1
+    body.BorderSizePixel = 0
+    body.ScrollBarThickness = 4
+    body.ScrollBarImageColor3 = T.accent
+    body.CanvasSize = UDim2.new(0, 0, 0, 900)
+    body.Parent = main
+    local blist = Instance.new("UIListLayout")
+    blist.Padding = UDim.new(0, 6)
+    blist.Parent = body
+
+    local pages = {}
+    local function page(name)
+        local f = Instance.new("Frame")
+        f.BackgroundTransparency = 1
+        f.Size = UDim2.new(1, -6, 0, 880)
+        f.Visible = false
+        f.Parent = body
+        local pl = Instance.new("UIListLayout")
+        pl.Padding = UDim.new(0, 5)
+        pl.Parent = f
+        pages[name] = f
+        return f
+    end
+
+    local TABS = {
+        { "⚔ Combat", "combat" }, { "🌾 Farm", "farm" }, { "✈ Teleport", "tp" },
+        { "👁 ESP", "esp" }, { "⚙ Misc", "misc" }, { "🎨 Theme", "theme" },
+    }
+    local current = nil
+    local function selectTab(key)
+        for k, f in pairs(pages) do f.Visible = (k == key) end
+        current = key
+    end
+    for _, t in ipairs(TABS) do
+        local b = Instance.new("TextButton")
+        b.Text = t[1] b.Font = Enum.Font.GothamBold b.TextSize = 12
+        b.Size = UDim2.new(0, 72, 1, 0)
+        b.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        b.BackgroundTransparency = 0.88
+        b.TextColor3 = T.text
+        corner(b, 8)
+        b.Parent = tabsBar
+        b.MouseButton1Click:Connect(function() selectTab(t[2]) end)
+    end
+
+    local function toggle(parent, text, getter, setter)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 30)
+        row.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        row.BackgroundTransparency = 0.92
+        corner(row, 8)
+        row.Parent = parent
+        local l = label(row, text, 12, T.text)
+        l.Position = UDim2.new(0, 10, 0, 4)
+        l.Size = UDim2.new(1, -70, 1, 0)
+        local sw = Instance.new("TextButton")
+        sw.Size = UDim2.new(0, 46, 0, 20)
+        sw.Position = UDim2.new(1, -56, 0, 5)
+        sw.Text = getter() and "ON" or "OFF"
+        sw.Font = Enum.Font.GothamBold sw.TextSize = 11
+        sw.BackgroundColor3 = getter() and T.accent or Color3.fromRGB(90, 90, 110)
+        sw.TextColor3 = Color3.fromRGB(15, 10, 18)
+        corner(sw, 10)
+        sw.Parent = row
+        sw.MouseButton1Click:Connect(function()
+            setter(not getter())
+            sw.Text = getter() and "ON" or "OFF"
+            sw.BackgroundColor3 = getter() and T.accent or Color3.fromRGB(90, 90, 110)
+        end)
+        return row
+    end
+
+    local function slider(parent, text, min, max, getter, setter)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 40)
+        row.BackgroundTransparency = 1
+        row.Parent = parent
+        local l = label(row, text .. ": " .. tostring(getter()), 12, T.text)
+        l.Position = UDim2.new(0, 10, 0, 0)
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(1, -20, 0, 6)
+        bar.Position = UDim2.new(0, 10, 0, 24)
+        bar.BackgroundColor3 = Color3.fromRGB(60, 50, 80)
+        corner(bar, 3)
+        bar.Parent = row
+        local fill = Instance.new("Frame")
+        fill.Size = UDim2.new((getter() - min) / (max - min), 0, 1, 0)
+        fill.BackgroundColor3 = T.accent
+        corner(fill, 3)
+        fill.Parent = bar
+        local dragging = false
+        bar.InputBegan:Connect(function(inp)
+            if inp.UserInputType == Enum.UserInputType.MouseButton1
+                or inp.UserInputType == Enum.UserInputType.Touch then dragging = true end
+        end)
+        bar.InputEnded:Connect(function() dragging = false end)
+        game:GetService("RunService").RenderStepped:Connect(function()
+            if dragging then
+                local mp = UserInputService:GetMouseLocation()
+                local ap = bar.AbsolutePosition
+                local aw = bar.AbsoluteSize.X
+                local k = math.clamp((mp.X - ap.X) / aw, 0, 1)
+                local v = math.floor(min + k * (max - min))
+                setter(v)
+                l.Text = text .. ": " .. tostring(v)
+                fill.Size = UDim2.new(k, 0, 1, 0)
+            end
+        end)
+        return row
+    end
+
+    -- COMBAT
+    local pc = page("combat")
+    toggle(pc, "Kill Aura (tự đánh quái gần)", function() return S.killAura end, function(v) S.killAura = v end)
+    toggle(pc, "Auto Dodge (nhảy né)", function() return S.autoDodge end, function(v) S.autoDodge = v end)
+    slider(pc, "Tốc độ di chuyển", 16, 300, function() return S.speed end, function(v) S.speed = v end)
+    slider(pc, "Sức nhảy", 50, 400, function() return S.jump end, function(v) S.jump = v end)
+
+    -- FARM
+    local pf = page("farm")
+    toggle(pf, "Auto Farm (tìm & đánh quái)", function() return S.autoFarm end, function(v) S.autoFarm = v end)
+    toggle(pf, "Auto Quest", function() return S.autoQuest end, function(v) S.autoQuest = v end)
+    toggle(pf, "Auto Boss", function() return S.autoBoss end, function(v) S.autoBoss = v end)
+    toggle(pf, "Auto Raid", function() return S.autoRaid end, function(v) S.autoRaid = v end)
+    toggle(pf, "Auto Stats (cộng điểm)", function() return S.autoStats end, function(v) S.autoStats = v end)
+    toggle(pf, "Auto nhặt trái ác quỷ", function() return S.autoFruit end, function(v) S.autoFruit = v end)
+
+    -- TELEPORT
+    local pt = page("tp")
+    for _, isl in ipairs(ISLANDS) do
+        local b = button(pt, "➤ " .. isl[1], 12)
+        b.MouseButton1Click:Connect(function() teleportTo(isl[2]) end)
+    end
+
+    -- ESP
+    local pe = page("esp")
+    toggle(pe, "ESP người chơi (khung + tên + m)", function() return S.espPlayers end, function(v) S.espPlayers = v end)
+    toggle(pe, "ESP trái ác quỷ", function() return S.espFruits end, function(v) S.espFruits = v end)
+    toggle(pe, "ESP rương / chest", function() return S.espChests end, function(v) S.espChests = v end)
+
+    -- MISC
+    local pm = page("misc")
+    toggle(pm, "Bay (WASD + Space/Ctrl)", function() return S.fly end, function(v) S.fly = v end)
+    toggle(pm, "Xuyên tường (Noclip)", function() return S.noclip end, function(v) S.noclip = v end)
+    toggle(pm, "Nhảy vô hạn", function() return S.infJump end, function(v) S.infJump = v end)
+    toggle(pm, "Chống AFK kick", function() return S.antiAfk end, function(v) S.antiAfk = v end)
+    local bh = button(pm, "🔀 Server Hop", 12)
+    bh.MouseButton1Click:Connect(function()
+        pcall(function()
+            local servers = {}
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, tostring(math.random(1, 99999)), LocalPlayer)
+        end)
+    end)
+    local br = button(pm, "↻ Rejoin", 12)
+    br.MouseButton1Click:Connect(function()
+        pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+    end)
+    local bu = button(pm, "🗑 Gỡ HUD (Unload)", 12)
+    bu.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+    -- THEME
+    local pth = page("theme")
+    for name, _ in pairs(THEMES) do
+        local b = button(pth, "🎨 " .. name, 12)
+        b.MouseButton1Click:Connect(function()
+            S.theme = name
+            T = THEMES[name]
+            stroke(main, T.accent, 2)
+            header.BackgroundColor3 = T.bg2
+        end)
+    end
+
+    selectTab("combat")
+end
+
+print("[MH HUH] loaded · key gate active · version " .. MH.VERSION)
